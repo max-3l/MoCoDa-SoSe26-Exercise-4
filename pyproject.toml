@@ -1,0 +1,17 @@
+[project]
+name = "apartment-map-exercise"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "fastembed>=0.8.0",
+    "flask>=3.1.3",
+    "flask-compress>=1.24",
+    "flask-cors>=6.0.2",
+    "geopandas>=1.1.3",
+    "numpy>=2.4.4",
+    "scikit-learn>=1.8.0",
+    "shapely>=2.1.2",
+    "tqdm>=4.67.3",
+]

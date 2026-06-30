@@ -1,0 +1,174 @@
+<!doctype html>
+<html>
+  <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@latest/dist/maplibre-gl.css">
+    <script src="https://unpkg.com/maplibre-gl@latest/dist/maplibre-gl.js" defer></script>
+        <script src="/index.js" type="module"></script>
+  </head>
+  <body>
+    <div id="side-by-side-grid">
+        <div id="map-container">
+            <div id="map"></div>
+            <div id="spatial-statistics">
+                <div id="loading-state">Loading apartments...</div>
+                <div id="statistics">
+                    <div id="apartment-count">Apartments: <span id="apartment-count-value">0</span></div>
+                    <div id="query-time">Query Time: <span id="query-time-value">0</span> ms</div>
+                    <div id="filter-descriptions">
+                        Filter: <span id="filter-description-value">None</span>
+                    </div>
+                </div>
+                <div id="tracker-progress" aria-live="polite">
+                    <div class="tracker-title">Query Progress</div>
+                    <div id="tracker-progress-list"></div>
+                </div>
+                <div id="query-results-container" style="display: none; margin-top: 15px;">
+                    <div style="font-size: 0.85rem; font-weight: 600; margin-bottom: 5px;">Text Query Results</div>
+                    <table id="query-results-table" style="width: 100%; border-collapse: collapse; font-size: 0.75rem; text-align: left;">
+                        <thead>
+                            <tr style="background-color: #f1f5f9; border-bottom: 1px solid #cbd5e1;">
+                                <th style="padding: 4px;">Index</th>
+                                <th style="padding: 4px;">Time (ms)</th>
+                                <th style="padding: 4px;">Cos Sim</th>
+                            </tr>
+                        </thead>
+                        <tbody id="query-results-body">
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <div id="additional-controls">
+            <h2 class="controls-title">Control Panel</h2>
+            <button id="update-apartments" class="primary-button">Refresh Apartments</button>
+
+            <div class="switch-row hidden">
+                <div>
+                    <div class="switch-label">Spatial BBox Filter</div>
+                    <div class="switch-help">Query only apartments in the current map bounds.</div>
+                </div>
+                <button
+                    class="switch"
+                    id="toggle-spatial-index-btn"
+                    type="button"
+                    role="switch"
+                    aria-label="Toggle spatial bounding box filter"
+                    aria-checked="false"
+                >
+                    <span class="switch-thumb"></span>
+                </button>
+            </div>
+
+            <div class="switch-row">
+                <div>
+                    <div class="switch-label">Use Spatial Index</div>
+                    <div class="switch-help">Send spatial_index=true for apartment queries.</div>
+                </div>
+                <button
+                    class="switch"
+                    id="toggle-spatial-index-query-btn"
+                    type="button"
+                    role="switch"
+                    aria-label="Toggle spatial index usage for apartment queries"
+                    aria-checked="false"
+                >
+                    <span class="switch-thumb"></span>
+                </button>
+            </div>
+
+            <div class="switch-row">
+                <div>
+                    <div class="switch-label">Show Apartment Points</div>
+                    <div class="switch-help">Display apartment locations on the map.</div>
+                </div>
+                <button
+                    class="switch is-on"
+                    id="toggle-apartments-btn"
+                    type="button"
+                    role="switch"
+                    aria-label="Toggle apartment points visibility"
+                    aria-checked="true"
+                >
+                    <span class="switch-thumb"></span>
+                </button>
+            </div>
+
+            <div class="switch-row">
+                <div>
+                    <div class="switch-label">Show Station Polygons</div>
+                    <div class="switch-help">Display station catchment areas on the map.</div>
+                </div>
+                <button
+                    class="switch is-on"
+                    id="toggle-station-btn"
+                    type="button"
+                    role="switch"
+                    aria-label="Toggle station polygons visibility"
+                    aria-checked="true"
+                >
+                    <span class="switch-thumb"></span>
+                </button>
+            </div>
+
+            <div class="switch-row">
+                <div>
+                    <div class="switch-label">Show Street Statistics</div>
+                    <div class="switch-help">Fetch and render street counts with green-to-red coloring.</div>
+                </div>
+                <button
+                    class="switch"
+                    id="toggle-street-statistics-btn"
+                    type="button"
+                    role="switch"
+                    aria-label="Toggle street statistics visibility"
+                    aria-checked="false"
+                >
+                    <span class="switch-thumb"></span>
+                </button>
+            </div>
+
+            <div class="switch-row">
+                <div>
+                    <div class="switch-label">Filter by Stations</div>
+                    <div class="switch-help">Filter apartments by intersection with selected station polygons.</div>
+                </div>
+                <button
+                    class="switch is-off"
+                    id="toggle-station-filter-btn"
+                    type="button"
+                    role="switch"
+                    aria-label="Toggle filter by stations"
+                    aria-checked="false"
+                >
+                    <span class="switch-thumb"></span>
+                </button>
+            </div>
+
+
+            <div id="station-list">
+                <div id="station-list-buttons">
+                    <button id="all-stations" type="button">All</button>
+                    <button id="no-stations" type="button">None</button>
+                </div>
+                <ul id="station-list-items">
+                    <span id="loading-stations">Loading stations...</span>
+                </ul>
+            </div>
+
+            <div id="descripton-filter" class="">
+                <input id="description-input" placeholder="Search attributes..."></input>
+                <div id="description-search-buttons">
+                    <button id="run-description-search">Search</button>
+                    <button id="clear-description-search" title="Clear search">✕</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</body>
+</html>
