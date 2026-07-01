@@ -15,6 +15,58 @@
     <div id="side-by-side-grid">
         <div id="map-container">
             <div id="map"></div>
+
+            <!-- Noise query panel — appears on apartment click, bottom-left -->
+            <div id="noise-panel">
+                <div id="noise-panel-header">
+                    <span id="noise-panel-title">Noise Analysis</span>
+                    <button id="noise-panel-close" title="Close">✕</button>
+                </div>
+                <div id="noise-panel-apartment"></div>
+
+                <div id="noise-panel-inputs">
+                    <div class="noise-slider-row">
+                        <span class="noise-slider-label">Timestep — Q1 &amp; Q3</span>
+                        <span id="noise-timestep-val" class="noise-slider-val">—</span>
+                        <input type="range" id="noise-timestep" class="noise-slider">
+                    </div>
+                    <div class="noise-slider-row">
+                        <span class="noise-slider-label">Interval start — Q2 &amp; Q4</span>
+                        <span id="noise-start-val" class="noise-slider-val">—</span>
+                        <input type="range" id="noise-start" class="noise-slider">
+                    </div>
+                    <div class="noise-slider-row">
+                        <span class="noise-slider-label">Interval end — Q2 &amp; Q4</span>
+                        <span id="noise-end-val" class="noise-slider-val">—</span>
+                        <input type="range" id="noise-end" class="noise-slider">
+                    </div>
+                    <button id="run-noise-query" class="noise-run-btn">Run Queries</button>
+                </div>
+
+                <div id="noise-results" style="display:none;">
+                    <div class="noise-legend">
+                        Q1 — apt @ timestep &nbsp;|&nbsp;
+                        Q2 — apt over interval &nbsp;|&nbsp;
+                        Q3 — city @ timestep &nbsp;|&nbsp;
+                        Q4 — city over interval
+                    </div>
+                    <div class="noise-table-scroll">
+                        <table id="noise-results-table">
+                            <thead>
+                                <tr>
+                                    <th>Index</th>
+                                    <th>Q1 (dB)</th><th>Q1 (ms)</th>
+                                    <th>Q2 (dB)</th><th>Q2 (ms)</th>
+                                    <th>Q3 (dB)</th><th>Q3 (ms)</th>
+                                    <th>Q4 (dB)</th><th>Q4 (ms)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="noise-results-body"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
             <div id="spatial-statistics">
                 <div id="loading-state">Loading apartments...</div>
                 <div id="statistics">

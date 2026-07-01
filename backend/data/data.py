@@ -8,10 +8,15 @@ import time
 import os
 
 from fastembed import TextEmbedding
+import pandas as pd
+from tqdm import tqdm
 
-from backend.data.models import SpatialObject, Polygon, Point, LineString, MultiPolygon, MultiLineString
+from backend.data.models import SpatioTemporalObject, Polygon, Point, LineString, MultiPolygon, MultiLineString
 from backend.indices.multidim import LSH, RTreeVectorIndexReducedDimensionality, RTreeVectorIndexFullDimensionality
 from backend.indices.spatial.rtree import RTree
+from backend.indices.spatiotemporal.hrtree import HRTreeIndex
+from backend.indices.spatiotemporal.mvrtree import MVRTreeIndex
+from backend.indices.spatiotemporal.rtree3d import RTree3DIndex
 from typing import Optional, Union
 
 import numpy as np
@@ -72,7 +77,7 @@ class Apartment:
     address: str
     poi: POI
     tracking_district: str
-    geometry: SpatialObject
+    geometry: SpatioTemporalObject
 
     def to_json_dict(self) -> dict:
         all_keys = set(self.__dict__.keys())
@@ -90,7 +95,7 @@ class Apartment:
             return NotImplemented
         return self.id == other.id
 
-def bulk_load_or_insert_rtree(rtree: RTree, items: list[SpatialObject]):
+def bulk_load_or_insert_rtree(rtree: RTree, items: list[SpatioTemporalObject]):
     try:
         rtree.bulk_load(items)
     except NotImplementedError:
@@ -160,7 +165,7 @@ def load_station_polygons():
         station_polygons.append(spatial_object)
     return station_polygons
 
-def load_apartments(geometries: dict[str, SpatialObject]):
+def load_apartments(geometries: dict[str, SpatioTemporalObject]):
     apartments = []
     with open('data/apartments.jsonl') as f:
         for line in f:
@@ -188,11 +193,76 @@ def load_embeddings(apartments: list['Apartment']) -> np.ndarray:
     embs = np.random.randn(len(apartments), 384).astype(np.float32)
     return embs / np.linalg.norm(embs, axis=1, keepdims=True)
 
+def load_spatio_temporal_data():
+    BIN_SECONDS = 1 * 60
+
+    df = pd.read_csv('data/flight_data.csv')
+    df['epoch'] = (
+        pd.to_datetime(df['timestamp'], utc=True)
+        .values.astype('datetime64[s]')
+        .astype('int64')
+    )
+    df['bin_time'] = (df['epoch'] // BIN_SECONDS) * BIN_SECONDS
+    df['dist_to_center'] = (df['epoch'] - (df['bin_time'] + BIN_SECONDS // 2)).abs()
+
+    # One representative ping per (aircraft, bin) — the one nearest bin centre
+    df = df.sort_values('dist_to_center')
+    df = df.drop_duplicates(subset=['icao24', 'callsign', 'bin_time'], keep='first')
+
+    df = df.sort_values(['icao24', 'callsign', 'bin_time'])
+    df['deletion_time'] = df.groupby(['icao24', 'callsign'])['bin_time'].shift(-1)
+    df['interval'] = df['deletion_time'] - df['bin_time']
+    median_interval = df.groupby(['icao24', 'callsign'])['interval'].transform('median')
+    df['deletion_time'] = df['deletion_time'].fillna(df['bin_time'] + median_interval)
+    df['deletion_time'] = df['deletion_time'].fillna(df['bin_time'] + BIN_SECONDS)
+    df['deletion_time'] = df['deletion_time'].astype('int64')
+    df['extend_deg'] = df['noise_radius_m'] / 111_320
+
+    all_points = []
+    for row in tqdm(df.itertuples(index=False), total=len(df), desc="Processing flight data"):
+        deletion_time = int(row.deletion_time)
+        point = Point(
+            name=f"{row.icao24}_{row.callsign}_{row.bin_time}",
+            coordinates=[row.longitude, row.latitude],
+            extend=float(row.extend_deg),
+            insertion_time=int(row.bin_time),
+            deletion_time=deletion_time,
+        )
+        point.extras['peak_noise_db'] = float(row.peak_noise_db)
+        all_points.append(point)
+
+    min_time = int(df['bin_time'].min())
+    max_time = int(df['bin_time'].max())
+
+    try:
+        hr_tree_index = HRTreeIndex(node_capacity=12)
+        hr_tree_index.bulk_load(all_points)
+    except NotImplementedError:
+        current_app.logger.warning("HR-Tree implementation is not available. Skipping HR-Tree indexing.")
+        hr_tree_index = None
+
+    try:
+        mvrtree_index = MVRTreeIndex(capacity=12)
+        mvrtree_index.bulk_load(all_points)
+    except NotImplementedError:
+        current_app.logger.warning("MVRTree implementation is not available. Skipping MVRTree indexing.")
+        mvrtree_index = None
+
+    try:
+        rtree3d_index = RTree3DIndex(node_capacity=12)
+        rtree3d_index.bulk_load(all_points)
+    except NotImplementedError:
+        current_app.logger.warning("RTree3D implementation is not available. Skipping RTree3D indexing.")
+        rtree3d_index = None
+
+    return hr_tree_index, mvrtree_index, rtree3d_index, all_points, min_time, max_time
+
+
 @dataclass
 class InMemoryData:
     apartments: list[Apartment]
-    geometries: dict[str, SpatialObject]
-    station_polygons: list[SpatialObject]
+    geometries: dict[str, SpatioTemporalObject]
+    station_polygons: list[SpatioTemporalObject]
     embeddings: np.ndarray
     apartment_stats: ApartmentStatistics
     indexed_geometries: Optional[RTree]
@@ -209,6 +279,12 @@ class InMemoryData:
         RTreeVectorIndexFullDimensionality]]]
     embedding_model: Optional[TextEmbedding]
     progress_trackers: dict[str, dict] = field(default_factory=dict)
+    hr_tree_index: Optional[HRTreeIndex] = None
+    mvrtree_index: Optional[MVRTreeIndex] = None
+    rtree3d_index: Optional[RTree3DIndex] = None
+    flight_points: Optional[list] = None
+    flight_data_min_time: Optional[int] = None
+    flight_data_max_time: Optional[int] = None
 
 def _compute_apartment_statistics(apartments: list[Apartment]) -> ApartmentStatistics:
     point_count = 0
@@ -303,7 +379,7 @@ def _build_data() -> InMemoryData:
         lsh_index.bulk_load(embeddings)
         current_app.logger.warning("LSH index created successfully.")
     except Exception as e:
-        # current_app.logger.warning("LSH indexing failed.")
+        current_app.logger.warning("LSH indexing failed.")
         lsh_index = None
 
     try:
@@ -311,7 +387,7 @@ def _build_data() -> InMemoryData:
         rtree_vector_index_reduced.bulk_load(embeddings)
         current_app.logger.warning("R-tree vector index with reduced dimensionality created successfully.")
     except:
-        # current_app.logger.warning("R-tree vector index with reduced dimensionality failed.")
+        current_app.logger.warning("R-tree vector index with reduced dimensionality failed.")
         rtree_vector_index_reduced = None
 
     try:
@@ -319,7 +395,7 @@ def _build_data() -> InMemoryData:
         rtree_vector_index_full.bulk_load(embeddings)
         current_app.logger.warning("R-tree vector index with full dimensionality created successfully.")
     except:
-        # current_app.logger.warning("R-tree vector index with full dimensionality failed.")
+        current_app.logger.warning("R-tree vector index with full dimensionality failed.")
         rtree_vector_index_full = None
 
     indexed_embeddings = {
@@ -327,6 +403,18 @@ def _build_data() -> InMemoryData:
         "RTree PCA": rtree_vector_index_reduced,
         "RTree Full": rtree_vector_index_full
     }
+
+    try:
+        hr_tree_index, mvrtree_index, rtree3d_index, flight_points, flight_data_min_time, flight_data_max_time = load_spatio_temporal_data()
+        current_app.logger.warning("Spatiotemporal indices (HR-Tree, MVR-Tree, R-Tree 3D) created successfully.")
+    except Exception as e:
+        current_app.logger.warning(f"Spatiotemporal indexing failed: {e}")
+        hr_tree_index = None
+        mvrtree_index = None
+        rtree3d_index = None
+        flight_points = None
+        flight_data_min_time = None
+        flight_data_max_time = None
 
     return InMemoryData(
         apartments=apartments,
@@ -344,6 +432,12 @@ def _build_data() -> InMemoryData:
         indexed_polygon_geometries=indexed_polygon_geometries,
         indexed_embeddings=indexed_embeddings,
         embedding_model=get_embedding_model(),
+        hr_tree_index=hr_tree_index,
+        mvrtree_index=mvrtree_index,
+        rtree3d_index=rtree3d_index,
+        flight_points=flight_points,
+        flight_data_min_time=flight_data_min_time,
+        flight_data_max_time=flight_data_max_time,
     )
 
 

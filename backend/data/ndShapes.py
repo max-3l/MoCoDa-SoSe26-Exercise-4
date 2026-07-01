@@ -1,14 +1,14 @@
 """
 Data structures for multi-dimensional shapes and spatial objects.
 
-This module provides the core data models used for spatial indexing and 
-high-dimensional vector search. It includes base classes for bounding boxes 
-and indexable objects, as well as concrete implementations for 2D spatial 
-geometries (Points, Lines, Polygons) and N-dimensional points used in 
+This module provides the core data models used for spatial indexing and
+high-dimensional vector search. It includes base classes for bounding boxes
+and indexable objects, as well as concrete implementations for 2D spatial
+geometries (Points, Lines, Polygons) and N-dimensional points used in
 vector embeddings.
 """
 from collections.abc import Sequence
-from typing import Union
+from typing import Optional, Union
 
 import numpy as np
 from shapely.geometry import (
@@ -90,7 +90,7 @@ def _bbox_intersects(min_a: CoordinateArray, max_a: CoordinateArray, min_b: Coor
 class BoundingBox:
     """
     Abstract base class representing a bounding box in an arbitrary number of dimensions.
-    
+
     A bounding box is defined by its minimum and maximum coordinates along each axis.
     It provides essential operations for spatial indexing, such as calculating area,
     determining intersection, and enlarging the box to include other objects.
@@ -101,7 +101,7 @@ class BoundingBox:
     def area(self) -> float:
         """
         Calculate the n-dimensional volume (or area in 2D) of this bounding box.
-        
+
         Returns:
             float: The computed area/volume.
         """
@@ -110,14 +110,14 @@ class BoundingBox:
     def enlarged_area_with(self, other: Union["BoundingBox", "IndexableSpatialObject"]) -> float:
         """
         Calculate the increase in area if this bounding box were enlarged to include another object.
-        
+
         This is a critical heuristic used in R-Tree insertion (e.g., the ChooseLeaf algorithm)
         to determine the optimal node for placing a new object. By minimizing the enlarged area,
         the tree keeps bounding boxes tight and reduces overlap.
-        
+
         Args:
             other (Union[BoundingBox, IndexableSpatialObject]): The object to hypothetically include.
-            
+
         Returns:
             float: The difference between the enlarged area and the current area.
         """
@@ -126,10 +126,10 @@ class BoundingBox:
     def enlarge_with(self, other: Union["BoundingBox", "IndexableSpatialObject"]) -> "BoundingBox":
         """
         Create a new bounding box that minimally encloses both this bounding box and another object.
-        
+
         Args:
             other (Union[BoundingBox, IndexableSpatialObject]): The object to include.
-            
+
         Returns:
             BoundingBox: A new bounding box encompassing both.
         """
@@ -138,31 +138,31 @@ class BoundingBox:
     def intersects(self, other: Union["BoundingBox", "IndexableSpatialObject"]) -> bool:
         """
         Check if this bounding box intersects with another bounding box or spatial object.
-        
+
         Args:
             other (Union[BoundingBox, IndexableSpatialObject]): The object to check intersection against.
-            
+
         Returns:
             bool: True if the bounding boxes intersect, False otherwise.
         """
         raise NotImplementedError
-    
+
     def minimum_distance_to(self, other: "NDPoint") -> float:
         """
         Calculate the minimum distance between this bounding box and a Point.
-        
+
         Args:
             other (NDPoint): The other point to calculate distance to.
-            
+
         Returns:
             float: The minimum distance between the two bounding boxes.
         """
         raise NotImplementedError
-    
+
     def maximum_distance_to(self, other: "NDPoint") -> float:
         """
         Calculate the maximum distance between this bounding box and a Point.
-        
+
         Args:
             other (NDPoint): The other point to calculate distance to.
 
@@ -174,7 +174,7 @@ class BoundingBox:
     def to_json_dict(self) -> dict:
         """
         Serialize the bounding box to a JSON-compatible dictionary.
-        
+
         Returns:
             dict: The serialized representation.
         """
@@ -184,10 +184,10 @@ class BoundingBox:
 class IndexableSpatialObject:
     """
     Abstract base class for any object that can be indexed by our spatial/multi-dimensional trees.
-    
+
     Every indexable object must have a defined Minimum Bounding Rectangle (MBR) and the
     ability to check for exact intersection with another object.
-    
+
     Attributes:
         name (str): A unique identifier or name for the object.
         coordinates (CoordinateArray): The raw coordinates defining the object.
@@ -202,24 +202,57 @@ class IndexableSpatialObject:
     def intersects(self, other: "IndexableSpatialObject") -> bool:
         """
         Determine if this spatial object exactly intersects with another spatial object.
-        
+
         This method typically involves a two-step filter-and-refine process:
         1. Checking if their MBRs intersect (fast).
         2. If they do, performing a detailed exact geometric intersection check (slower).
-        
+
         Args:
             other (IndexableSpatialObject): The other object to check for intersection.
-            
+
         Returns:
             bool: True if the actual geometries of the two objects intersect.
         """
         raise NotImplementedError
 
+class IndexableSpatioTemporalObject(IndexableSpatialObject):
+    """
+    Abstract base class for any object that can be indexed by our spatiotemporal index.
+
+    Every indexable object must have a defined Minimum Bounding Rectangle (MBR) and the
+    ability to check for exact intersection with another object.
+
+    Attributes:
+        name (str): A unique identifier or name for the object.
+        coordinates (CoordinateArray): The raw coordinates defining the object.
+        mbr (BoundingBox): The Minimum Bounding Rectangle/Box that entirely encloses the object.
+        insertion_time (int): A timestamp representing when the object was inserted, used for spatiotemporal indexing.
+        deletion_time (Optional[int]): A timestamp representing when the object was deleted, used for spatiotemporal indexing.
+        extras (dict): Additional metadata or properties associated with the object.
+    """
+    insertion_time: int
+    deletion_time: Optional[int]
+
+    def intersects(self, other: "IndexableSpatioTemporalObject") -> bool:
+        """
+        Determine if this spatiotemporal object exactly intersects with another spatiotemporal object.
+
+        This method typically involves a two-step filter-and-refine process:
+        1. Checking if their MBRs intersect (fast).
+        2. If they do, performing a detailed exact geometric intersection check (slower).
+
+        Args:
+            other (IndexableSpatioTemporalObject): The other object to check for intersection.
+
+        Returns:
+            bool: True if the actual geometries of the two objects intersect.
+        """
+        raise NotImplementedError
 
 class MBR(BoundingBox):
     """
     Minimum Bounding Rectangle (MBR) for spatial geometries.
-    
+
     This class represents a axis-aligned bounding box. It is the core spatial
     abstraction used by the R-Tree to group and index complex spatial objects like
     Polygons and LineStrings or Points with extends.
@@ -267,11 +300,11 @@ class MBR(BoundingBox):
         combined_max = np.maximum(self.max_coordinates, other.max_coordinates)
 
         return MBR(combined_min, combined_max)
-    
+
     def minimum_distance_to(self, other: "NDPoint") -> float:
         min_distance = np.maximum(0, np.maximum(other.coordinates - self.max_coordinates, self.min_coordinates - other.coordinates))
         return float(np.linalg.norm(min_distance))
-    
+
     def maximum_distance_to(self, other: "NDPoint") -> float:
         midpoint = (self.min_coordinates + self.max_coordinates) / 2
         farthest_corner = np.where(other.coordinates <= midpoint, self.max_coordinates, self.min_coordinates)
@@ -280,7 +313,7 @@ class MBR(BoundingBox):
 class NDPoint(IndexableSpatialObject):
     """
     An N-Dimensional Point representing a dense vector embedding.
-    
+
     Used to store high-dimensional features like semantic text embeddings of apartment
     descriptions. It behaves as an indexable spatial object so it can be inserted into
     the generalized R-Tree or other multi-dimensional index structures like LSH.
@@ -301,23 +334,25 @@ class NDPoint(IndexableSpatialObject):
             "extras": self.extras,
         }
 
-class SpatialObject(IndexableSpatialObject):
+class SpatioTemporalObject(IndexableSpatioTemporalObject):
     """
     Base class for 2D and 3D geographic/spatial objects backed by Shapely geometries.
-    
+
     Provides the standard operations for evaluating exact spatial relationships
     (e.g., intersections) by leveraging Shapely's DE-9IM implementations after
     initially filtering candidates via their MBRs.
     """
     coordinates: CoordinateArray
     mbr: MBR
+    insertion_time: int
+    deletion_time: Optional[int]
     extras: dict
     _shape: BaseGeometry
 
-    def intersects(self, other: "SpatialObject") -> bool:
+    def intersects(self, other: "SpatioTemporalObject") -> bool:
         """
         Check for exact spatial intersection with another SpatialObject.
-        
+
         Optimized by first checking if the MBRs intersect. Only if they do is
         the more expensive exact geometry intersection computed via Shapely.
         """
@@ -332,6 +367,12 @@ class SpatialObject(IndexableSpatialObject):
         properties = {}
         if hasattr(self, "name"):
             properties["name"] = getattr(self, "name")
+            if self.extras:
+                properties.update(self.extras)
+            if self.insertion_time is not None:
+                properties["insertion_time"] = self.insertion_time
+            if self.deletion_time is not None:
+                properties["deletion_time"] = self.deletion_time
 
         return {
             "type": "Feature",
@@ -340,11 +381,11 @@ class SpatialObject(IndexableSpatialObject):
         }
 
 
-class Point(SpatialObject):
+class Point(SpatioTemporalObject):
     """
     A spatial Point, typically representing an exact address coordinate.
     """
-    def __init__(self, name: str, coordinates: Sequence[float], extend: float=0.0):
+    def __init__(self, name: str, coordinates: Sequence[float], extend: float=0.0, insertion_time: int=0, deletion_time: Optional[int]=None):
         """
         If extend is provided, the point will be represented as a small circle/sphere (buffer)
         around the coordinates with the given radius (extend). This allows for intersection
@@ -356,6 +397,8 @@ class Point(SpatialObject):
         self._shape = ShapelyPoint(tuple(float(value) for value in self.coordinates))
         self.geometry = self
         self.extend = extend
+        self.insertion_time = insertion_time
+        self.deletion_time = deletion_time
         # For points, we can create a small MBR around the point if an extend is provided, otherwise the MBR will just be the point itself.
         if self.extend > 0:
             self._shape = self._shape.buffer(self.extend)
@@ -372,11 +415,11 @@ class Point(SpatialObject):
         }
 
 
-class LineString(SpatialObject):
+class LineString(SpatioTemporalObject):
     """
     A spatial LineString, typically representing a street segment.
     """
-    def __init__(self, name: str, coordinates: Sequence[Sequence[float]]):
+    def __init__(self, name: str, coordinates: Sequence[Sequence[float]], insertion_time: int=0, deletion_time: Optional[int]=None):
         self.extras = {}
         self.name = name
         self.coordinates = _normalize_coordinates(coordinates)
@@ -387,6 +430,9 @@ class LineString(SpatialObject):
         self.geometry = self
         self.mbr = MBR.from_coordinates(self.coordinates)
 
+        self.insertion_time = insertion_time
+        self.deletion_time = deletion_time
+
     def to_geojson_geometry(self) -> dict:
         return {
             "type": "LineString",
@@ -394,15 +440,15 @@ class LineString(SpatialObject):
         }
 
 
-class MultiLineString(SpatialObject):
+class MultiLineString(SpatioTemporalObject):
     """
     A collection of 2D spatial LineStrings, representing disconnected street segments.
     """
-    def __init__(self, name: str, coordinates: Sequence):
+    def __init__(self, name: str, coordinates: Sequence, insertion_time: int=0, deletion_time: Optional[int]=None):
         self.extras = {}
         self.name = name
         self.lines = [
-            LineString(name=f"{name}_{index}", coordinates=line_coordinates)
+            LineString(name=f"{name}_{index}", coordinates=line_coordinates, insertion_time=insertion_time, deletion_time=deletion_time)
             for index, line_coordinates in enumerate(coordinates)
         ]
 
@@ -413,6 +459,8 @@ class MultiLineString(SpatialObject):
         self._shape = ShapelyMultiLineString([_coordinates_to_tuples(line.coordinates) for line in self.lines])
         self.geometry = self
         self.mbr = MBR.from_coordinates(self.coordinates)
+        self.insertion_time = insertion_time
+        self.deletion_time = deletion_time
 
     def to_geojson_geometry(self) -> dict:
         return {
@@ -421,11 +469,11 @@ class MultiLineString(SpatialObject):
         }
 
 
-class Polygon(SpatialObject):
+class Polygon(SpatioTemporalObject):
     """
     A 2D spatial Polygon, typically representing an area like a district or isochrone.
     """
-    def __init__(self, name: str, coordinates: Sequence[Sequence[float]]):
+    def __init__(self, name: str, coordinates: Sequence[Sequence[float]], insertion_time: int=0, deletion_time: Optional[int]=None):
         self.extras = {}
         self.name = name
         exterior_ring, interior_rings = _normalize_polygon_rings(coordinates)
@@ -439,6 +487,8 @@ class Polygon(SpatialObject):
         self.geometry = self
         all_polygon_coordinates = [self.coordinates, *self.interior_rings]
         self.mbr = MBR.from_coordinates(np.vstack(all_polygon_coordinates))
+        self.insertion_time = insertion_time
+        self.deletion_time = deletion_time
 
     def to_geojson_geometry(self) -> dict:
         rings = [self.coordinates.tolist()]
@@ -449,15 +499,15 @@ class Polygon(SpatialObject):
         }
 
 
-class MultiPolygon(SpatialObject):
+class MultiPolygon(SpatioTemporalObject):
     """
     A collection of spatial Polygons.
     """
-    def __init__(self, name: str, coordinates: Sequence):
+    def __init__(self, name: str, coordinates: Sequence, insertion_time: int=0, deletion_time: Optional[int]=None):
         self.extras = {}
         self.name = name
         self.polygons = [
-            Polygon(name=f"{name}_{index}", coordinates=polygon_coordinates)
+            Polygon(name=f"{name}_{index}", coordinates=polygon_coordinates, insertion_time=insertion_time, deletion_time=deletion_time)
             for index, polygon_coordinates in enumerate(coordinates)
         ]
 
@@ -473,6 +523,8 @@ class MultiPolygon(SpatialObject):
             for ring in [polygon.coordinates, *polygon.interior_rings]
         ]
         self.mbr = MBR.from_coordinates(np.vstack(all_polygon_coordinates))
+        self.insertion_time = insertion_time
+        self.deletion_time = deletion_time
 
     def to_geojson_geometry(self) -> dict:
         return {

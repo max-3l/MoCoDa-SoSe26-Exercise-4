@@ -5,11 +5,11 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Python Debugger: Module",
+            "name": "Test Exercise 4 Part 1 - HR-Tree",
             "type": "debugpy",
             "request": "launch",
             "module": "unittest",
-            "args": ["tests.test_ex2_join_nn.TestExercise2Join.test6_asymmetric_heights"],
+            "args": ["tests.test_ex4_hrtree"],
             "python": ".venv/bin/python3"
         }
     ]

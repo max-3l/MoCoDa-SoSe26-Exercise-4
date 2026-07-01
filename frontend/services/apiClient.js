@@ -158,6 +158,26 @@ export const createApiClient = (baseUrl) => {
         }
     };
 
+    const fetchNoiseQuery = async (apartmentId, { timestep, startTime, endTime } = {}) => {
+        try {
+            const params = new URLSearchParams();
+            if (timestep  != null) params.set('timestep',   timestep);
+            if (startTime != null) params.set('start_time', startTime);
+            if (endTime   != null) params.set('end_time',   endTime);
+            const qs = params.toString();
+            const url = `${baseUrl}/apartments/${encodeURIComponent(apartmentId)}/noise-query${qs ? `?${qs}` : ''}`;
+            const response = await fetch(url, { cache: 'no-store' });
+            if (!response.ok) {
+                console.error(`Noise query failed: ${response.status}`);
+                return null;
+            }
+            return await response.json();
+        } catch (error) {
+            console.error('Error fetching noise query:', error);
+            return null;
+        }
+    };
+
     return {
         fetchStatus,
         fetchApartments,
@@ -166,6 +186,7 @@ export const createApiClient = (baseUrl) => {
         fetchStationPolygons,
         fetchStationNames,
         fetchExactGeometryForApartment,
-        fetchTextQuery
+        fetchTextQuery,
+        fetchNoiseQuery,
     };
 };

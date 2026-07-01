@@ -4,7 +4,8 @@ export const createApartmentGeometryWorkflow = (deps) => {
     const {
         store,
         apiClient,
-        mapManager
+        mapManager,
+        onApartmentSelected,
     } = deps;
 
     const onApartmentPointClick = async (event) => {
@@ -35,6 +36,8 @@ export const createApartmentGeometryWorkflow = (deps) => {
             type: AppActionType.SET_LOADING_MESSAGE,
             payload: `Highlighted exact geometry for apartment ${apartmentId}.`
         });
+
+        onApartmentSelected?.({ id: apartmentId });
     };
 
     return {

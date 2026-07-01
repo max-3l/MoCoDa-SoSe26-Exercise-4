@@ -1,13 +1,13 @@
 from typing import List, Union
 from backend.data.data import get_data
 
-from backend.data.models import SpatialObject
+from backend.data.models import SpatioTemporalObject
 from backend.indices.spatial.rtree import RTree
 
 def single_object_intersection_filter(
-        query: SpatialObject,
-        data: List[SpatialObject],
-        tracker_id=None) -> List[SpatialObject]:
+        query: SpatioTemporalObject,
+        data: List[SpatioTemporalObject],
+        tracker_id=None) -> List[SpatioTemporalObject]:
     result = []
     for obj in data:
         if query.mbr.intersects(obj.geometry.mbr) and query.geometry.intersects(obj.geometry):
@@ -17,9 +17,9 @@ def single_object_intersection_filter(
     return result
 
 def multiple_objects_intersection_filter(
-        queries: List[SpatialObject],
-        data: List[SpatialObject],
-        tracker_id=None) -> List[SpatialObject]:
+        queries: List[SpatioTemporalObject],
+        data: List[SpatioTemporalObject],
+        tracker_id=None) -> List[SpatioTemporalObject]:
     result = set()
     if tracker_id is not None:
         get_data().progress_trackers[tracker_id] = {
@@ -41,13 +41,13 @@ def multiple_objects_intersection_filter(
     return list(result)
 
 
-def indexed_object_intersection_filter(query: SpatialObject, index: RTree) -> List[SpatialObject]:
+def indexed_object_intersection_filter(query: SpatioTemporalObject, index: RTree) -> List[SpatioTemporalObject]:
     return index.intersection_query(query)
 
 def indexed_multiple_objects_intersection_filter(
-        queries: List[SpatialObject],
+        queries: List[SpatioTemporalObject],
         index: RTree,
-        tracker_id=None) -> List[SpatialObject]:
+        tracker_id=None) -> List[SpatioTemporalObject]:
     if tracker_id is not None:
         get_data().progress_trackers[tracker_id] = {
             "query_polygons": {

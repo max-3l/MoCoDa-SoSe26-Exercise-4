@@ -161,3 +161,103 @@ Implement the following indexes:
 As usual, you can run the tests to help you debug. Remember, that the tests for the nearest neighbor search is located in the test suite for exercise 2.
 
 **Submission:** Upload `backend/indices/multidim/lsh.py`, `backend/indices/multidim/rtreeMultiDim.py`, and `backend/indices/spatial/rtree.py` to Moodle.
+
+---
+
+## Exercise 4: Spatiotemporal Indices
+
+We now want to analyze which apartments are contaminated with high airplane noise levels. For that, you are provided with an additional datasource which is automatically loaded when starting the application. The datasource are timed airplane positions, and approximated noise level in dB at an approximated extend. The noise level and extend are anti-proportional and related to the flight height of the airplane. The airplane traces are filtered to only include points that are laying within the Berlin area. The data collection is from the first week of November 2025 (01.11.2025 - 07.11.2025).
+
+Each airplane position only exists for a limited window of time. It is inserted at some timestamp and removed again once a newer position for the same aircraft arrives (or shortly after, if it was the aircraft's last recorded position). To reduce the number of timestamps, the data has been quantized to 1 minute bins. Only the most central data point per flight and bin is kept.
+
+The exercise is split into two parts. First, you will implement an historical R-Tree. In the next session, you will implement queries and also compare against libraries.
+
+### Part 1: The Historical R-Tree (HR-Tree)
+
+An HR-Tree ("Historical R-Tree") is an R-Tree that keeps every past version of itself around: instead of one tree that is mutated in place, every insert/delete at a new timestep produces a new *version* of the tree, while old versions remain fully queryable exactly as they were. Naively, that would mean copying the whole tree on every single change. Instead, the HR-Tree uses **copy-on-write**. A version only copies the handful of nodes that actually change (the path from the root to the modified leaf), and shares every other node by reference with the previous version. This keeps both the memory footprint and the update cost proportional to the size of the *change*, not the size of the whole tree.
+
+You are given a starting point in `backend/indices/spatiotemporal/hrtree.py`. It is your Exercise 1 R-Tree with `Node`/`RTree` renamed to `HRNode`/`HRTree`, plus one structural addition. Every `HRNode` carries an `insertion_time` marking which version created it, and `HRTree` is constructed with a `current_timestep`. Everything you already built in Exercise 1 (STR bulk loading, splitting, condensing, intersection queries, nearest-neighbor search, ...) is given to you again, unchanged, and does not need to be touched. What's missing is the historical part: making `HRTree` version-aware, and building the `HRTreeIndex` wrapper that manages a whole family of versions.
+
+One minor change is that condense tree is not the simplified version where all spatial objects of a subtree are reinserted. Now, the reinsertion of subtrees via deletion of intermediate nodes is level aware.
+
+#### Required Methods
+
+**`HRTree`**
+- `HRTree._choose_leaf`: in addition to the Exercise 1 enlargement-based leaf selection (already given), **copy-on-write** any node on the path, including the root, whose `insertion_time` is older than `self.current_timestep`. Rewire whatever pointed at it (`self.root`, or the parent's `children` list) to the fresh copy before descending further.
+- `HRTree.delete`: apply the same **copy-on-write** rule along the entire path returned by `_find_leaf` (given) before removing the point and condensing, so that deleting from the current version never mutates a node an older version still references.
+
+**`HRTreeIndex`**
+- `HRTreeIndex.bulk_load(self, points: List[IndexableSpatioTemporalObject])`: group the points by `insertion_time` and `deletion_time`, and build one `HRTree` version per distinct timestamp, in increasing order. Each new version should start from the *previous* version's `.root` (not a deep copy) and then call `HRTree.insert`/`HRTree.delete` for whatever happens at that timestep. It's exactly this insert/delete that triggers the copy-on-write behavior above.
+- `HRTreeIndex.temporal_query`, `HRTreeIndex.temporal_interval_query`, `HRTreeIndex.spatio_temporal_query`, `HRTreeIndex.spatio_temporal_interval_query`, `HRTreeIndex.spatial_query`: look up the relevant version(s) in `self.trees` and delegate to that version's `intersection_query`/`all_points`.
+
+**Technical Specifications:**
+
+- A node whose `insertion_time` already equals `self.current_timestep` was already copied earlier in the same operation (or created fresh this step) and can be mutated directly. Only nodes from *older* versions need copying.
+- Copying a node only requires a shallow copy of its `children` list. The child subtrees themselves must remain the exact same objects, shared across versions. The test suite checks this directly (by node identity/hash), not just that the query results are correct.
+- A point's `insertion_time` is inclusive (it exists starting at that timestep) and its `deletion_time` is exclusive (it no longer exists from that timestep on). `deletion_time` may be `None`, meaning the point is never deleted.
+
+`tests/test_ex4_hrtree.py` is split the same way: `TestHRTreeCore` exercises a single `HRTree` version and should already pass against the given starting point; `TestHRTreeIndex` exercises the versioning behavior above and is what you need to make pass.
+
+```bash
+uv run python tests/test_ex4_hrtree.py
+```
+
+**Submission:** Upload `backend/indices/spatiotemporal/hrtree.py` to Moodle.
+
+---
+
+### Part 2: Querying the Spatiotemporal Indices
+
+With a working HR-Tree, plus two more spatiotemporal indices described below, you will implement the actual noise analysis. 
+
+All spatiotemporal indices in this exercise (`HRTreeIndex`, `MVRTreeIndex`, `RTree3DIndex`) implement the same small interface, `SpatioTemporalIndex` in `backend/indices/spatiotemporal/interface.py`. Read it first, it defines exactly the five methods `temporal_query`, `temporal_interval_query`, `spatio_temporal_query`, `spatio_temporal_interval_query`, and `spatial_query` that every index below exposes, and is given to you unchanged. Your query code in `backend/queries/spatiotemporal/queries.py` should only ever talk to an index through this interface, never to a concrete implementation, so the exact same query functions run against all three.
+
+#### Accessing the metadata
+
+Every object returned by any of these queries is an `IndexableSpatioTemporalObject` (see `backend/data/ndShapes.py`). Besides its geometry, it carries:
+
+- `.insertion_time` / `.deletion_time`: the validity window described above: $[\text{insertion time}, \text{deletion time})$
+- `.extras`: a plain `dict` of domain metadata. For the flight dataset, `.extras['peak_noise_db']` holds the approximate peak noise level **in dB** for that airplane position (set in `load_spatio_temporal_data()` in `backend/data/data.py`, have a look there if you want to see exactly what's attached to each point). dB is a logarithmic scale, so averaging several `peak_noise_db` readings is **not** a plain arithmetic mean of the dB values: convert each reading to a linear power scale (`10 ** (db / 10)`), average that, and convert the result back to dB (`10 * log10(...)`). See the `avg_noise` docstring in `queries.py` for the exact formula. The result of `avg_noise` must still be reported in **dB**.
+
+To find out what time range is actually loaded (so you can pick sensible timesteps/intervals while testing), check the `/status` endpoint. Tt reports `flight_data_min_time`, `flight_data_max_time`, `flight_bin_seconds`, and a `flight_default_timestep` (the bin-aligned midpoint of the range). The same values are available in-memory as `data.flight_data_min_time`/`data.flight_data_max_time` (see `backend/data/data.py`). Timestamps throughout are Unix epoch seconds, binned to 60-second buckets (`BIN_SECONDS` in `queries.py`).
+
+#### Required Implementations
+
+You will implement three pieces:
+
+1. **The noise queries** in `backend/queries/spatiotemporal/queries.py`:
+  - `avg_noise(points)`: average the `peak_noise_db` metadata across a list of points, ignoring points that don't carryit,  returning `None` if none do.
+  - `noise_at_apartment_timestep` / `noise_at_apartment_interval` (Q1/Q2): average noise overlapping a given apartment geometry, at a timestep orover  an interval, these are spatio-temporal queries.
+  - `noise_city_timestep` / `noise_city_interval` (Q3/Q4): average noise across *all* active aircraft, at a timestep or over an interval, these are purely temporal queries, no geometry involved.
+
+  Each of the four should be a thin wrapper: call the appropriate `SpatioTemporalIndex` method to retrieve the relevant points, then reduce them with `avg_noise`.
+
+2. **The 3D-R-Tree**, `RTree3DIndex` in `backend/indices/spatiotemporal/rtree3d.py`, is given to you **complete**. You don't implement it, but you should understand how it works, since it reuses your own Exercise 1 R-Tree: each spatiotemporal object is wrapped (`Wrapped3DObject`) into a 3-dimensional box, where the third dimension is time, `[insertion_time, deletion_time)`, instead of building a dedicated time-aware tree, time just becomes a third spatial axis your existing R-Tree already knows how to index and intersect against. A "point in time" query becomes a query box that is infinitely thin in time. A "for all time" query (`spatial_query`) becomes a query box that is infinite in time. Reading this file is a good way to build intuition before tackling the MVR-Tree below.
+
+3. **The MVR-Tree caller**, `MVRTreeIndex` in `backend/indices/spatiotemporal/mvrtree.py`: a from-scratch wrapper around a *native* multi-version R-tree implementation, described in detail next.
+
+#### How **libspatialindex** is used
+
+Unlike the HR-Tree and the 3D-R-Tree, the MVR-Tree is not something you build on top of your own R-Tree. It's a genuinely different data structure (a true multi-version R-tree with its own on-disk/in-memory node format), and here we use the reference implementation from [libspatialindex](https://libspatialindex.org/) rather than asking you to build one from scratch.
+
+The library's C++ source is vendored as a git submodule at `native/mvrtree/vendor/libspatialindex` (see `.gitmodules`). Make sure it's checked out before syncing with `git submodule update --init --recursive`. Otherwise, the build below has no sources to compile.
+
+It's wrapped by a small, purpose-built pybind11 extension in `native/mvrtree/src/bindings.cc`, which exposes only what this exercise needs.
+
+`native/mvrtree` is registered as a `uv` workspace member (`pyproject.toml`), so `uv sync` builds it automatically into an importable module named `_mvrtree`. Expect the first sync to take noticeably longer than a pure-Python one while it compiles `libspatialindex` and the bindings.
+
+`_mvrtree` exposes a single class, `_mvrtree.MVRTreeHandle(dimension, capacity)`, with three methods: `.insert(id, low, high, t)`, `.remove(id, low, high, t)`, and `.intersects(low, high, t_start, t_end) -> list[int]`. **Read their exact docstrings before implementing `mvrtree.py`**, e.g. `help(_mvrtree.MVRTreeHandle.insert)` at a Python prompt (or see the `.def(...)` calls in `bindings.cc`). Pay particular attention to:
+
+- For each of `insert` and `remove`, work out whether the `t` you pass in is itself included in the resulting validity window, and compare that to this exercise's insertion-inclusive / deletion-exclusive convention (see above). They are not symmetric in the same way our convention is. One of the two already lines up with what we want, the other doesn't, and you'll need to compensate for the mismatch when computing the `t` you actually pass to that one.
+- The tree requires every `insert`/`remove` call, across *every* object, to be applied in non-decreasing time order. Building one flattened, globally time-sorted list of events across all points (rather than looping insert-then-delete per object) is the way to satisfy this.
+- You'll need to keep your own mapping from the integer `id`s `_mvrtree` deals in back to the actual point objects, since `.intersects()` only returns ids.
+
+```bash
+uv run python tests/test_ex4_mvrtree_rtree3d.py
+```
+
+**Submission:** Upload `backend/queries/spatiotemporal/queries.py` and `backend/indices/spatiotemporal/mvrtree.py` to Moodle.
+
+#### What you'll see in the frontend
+
+Clicking an apartment on the map opens a **Noise Analysis** panel in the bottom-left corner. It has three sliders: a single timestep (for Q1/Q3) and an interval start/end (for Q2/Q4), pre-filled from the `/status` endpoint's flight data range, and a **Run Queries** button. Once your implementations are in place, pressing it calls `/apartments/<id>/noise-query` and renders a comparison table: one row per available index (**HR-Tree**, **MVR-Tree (libspatialindex)**, **R-Tree (time as 3rd dim)**, and a **Naive Brute Force** baseline for reference), with columns for each of Q1-Q4's resulting average noise level (dB) and the query's wall-clock time (ms). This is the same side-by-side index comparison style used for the R-Tree switch in Exercise 1 and the embedding indices in Exercise 3. It lets you sanity-check that all three spatiotemporal indices agree with each other (and with brute force) while being dramatically faster on the larger interval queries.

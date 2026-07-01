@@ -62,10 +62,106 @@ const streetStatisticsWorkflow = createStreetStatisticsWorkflow({
 const set_street_statistics_visibility = streetStatisticsWorkflow.setStreetStatisticsVisibility;
 const update_street_statistics_on_map = streetStatisticsWorkflow.updateStreetStatisticsOnMap;
 
+// ── Noise panel ─────────────────────────────────────────────────────────────
+const noisePanel         = document.getElementById('noise-panel');
+const noisePanelApartment = document.getElementById('noise-panel-apartment');
+const noiseTimestepInput = document.getElementById('noise-timestep');
+const noiseStartInput    = document.getElementById('noise-start');
+const noiseEndInput      = document.getElementById('noise-end');
+const runNoiseBtn        = document.getElementById('run-noise-query');
+const closePanelBtn      = document.getElementById('noise-panel-close');
+const noiseResults       = document.getElementById('noise-results');
+const noiseResultsBody   = document.getElementById('noise-results-body');
+
+let _noiseApartmentId = null;
+
+const epochToLabel = (epoch) =>
+    new Date(parseInt(epoch) * 1000).toLocaleString('en-GB', {
+        timeZone: 'UTC',
+        weekday: 'short', year: 'numeric', month: 'short', day: 'numeric',
+        hour: '2-digit', minute: '2-digit',
+    }) + ' UTC';
+
+const noiseTimestepVal = document.getElementById('noise-timestep-val');
+const noiseStartVal    = document.getElementById('noise-start-val');
+const noiseEndVal      = document.getElementById('noise-end-val');
+
+const updateSliderLabels = () => {
+    if (noiseTimestepInput.value) noiseTimestepVal.textContent = epochToLabel(noiseTimestepInput.value);
+    if (noiseStartInput.value)    noiseStartVal.textContent    = epochToLabel(noiseStartInput.value);
+    if (noiseEndInput.value)      noiseEndVal.textContent      = epochToLabel(noiseEndInput.value);
+};
+
+noiseTimestepInput.addEventListener('input', updateSliderLabels);
+noiseStartInput.addEventListener('input', updateSliderLabels);
+noiseEndInput.addEventListener('input', updateSliderLabels);
+
+const fmt = (v, decimals = 1) =>
+    v == null ? { text: '—', cls: 'null-val' } : { text: v.toFixed(decimals), cls: '' };
+
+const showNoisePanel = ({ id }) => {
+    _noiseApartmentId = id;
+    noisePanelApartment.textContent = `Apartment: ${id}`;
+    noiseResults.style.display = 'none';
+    noiseResultsBody.innerHTML = '';
+    noisePanel.classList.add('is-open');
+};
+
+closePanelBtn.addEventListener('click', () => {
+    noisePanel.classList.remove('is-open');
+    _noiseApartmentId = null;
+});
+
+runNoiseBtn.addEventListener('click', async () => {
+    if (!_noiseApartmentId) return;
+
+    runNoiseBtn.disabled = true;
+    runNoiseBtn.textContent = 'Running…';
+    noiseResults.style.display = 'none';
+    noiseResultsBody.innerHTML = '';
+
+    const timestep  = parseInt(noiseTimestepInput.value);
+    const startTime = parseInt(noiseStartInput.value);
+    const endTime   = parseInt(noiseEndInput.value);
+
+    const results = await apiClient.fetchNoiseQuery(_noiseApartmentId, { timestep, startTime, endTime });
+
+    runNoiseBtn.disabled = false;
+    runNoiseBtn.textContent = 'Run Queries';
+
+    if (!results) return;
+
+    for (const [indexName, r] of Object.entries(results)) {
+        if (indexName === 'error') continue;
+        const tr = document.createElement('tr');
+
+        const cells = [
+            { text: indexName, cls: '' },
+            fmt(r.q1_noise_db), { text: r.q1_time_ms?.toFixed(2) ?? '—', cls: '' },
+            fmt(r.q2_noise_db), { text: r.q2_time_ms?.toFixed(2) ?? '—', cls: '' },
+            fmt(r.q3_noise_db), { text: r.q3_time_ms?.toFixed(2) ?? '—', cls: '' },
+            fmt(r.q4_noise_db), { text: r.q4_time_ms?.toFixed(2) ?? '—', cls: '' },
+        ];
+
+        for (const { text, cls } of cells) {
+            const td = document.createElement('td');
+            td.textContent = text;
+            if (cls) td.className = cls;
+            tr.appendChild(td);
+        }
+
+        noiseResultsBody.appendChild(tr);
+    }
+
+    noiseResults.style.display = 'block';
+});
+// ────────────────────────────────────────────────────────────────────────────
+
 const apartmentGeometryWorkflow = createApartmentGeometryWorkflow({
     store,
     apiClient,
-    mapManager
+    mapManager,
+    onApartmentSelected: showNoisePanel,
 });
 
 const display_apartments_on_map = (apartments_geojson) => {
@@ -145,6 +241,22 @@ const initializeFeatureAvailability = async () => {
             streetStatisticsAvailable: Boolean(status.street_statistics_index_available)
         }
     });
+
+    // Configure noise sliders from actual flight data time range
+    const minT = status.flight_data_min_time;
+    const maxT = status.flight_data_max_time;
+    const step = status.flight_bin_seconds ?? 300;
+    if (minT != null && maxT != null) {
+        for (const slider of [noiseTimestepInput, noiseStartInput, noiseEndInput]) {
+            slider.min  = minT;
+            slider.max  = maxT;
+            slider.step = step;
+        }
+        noiseTimestepInput.value = Math.min(Math.max(status.flight_default_timestep        ?? minT, minT), maxT);
+        noiseStartInput.value    = Math.min(Math.max(status.flight_default_interval_start  ?? minT, minT), maxT);
+        noiseEndInput.value      = Math.min(Math.max(status.flight_default_interval_end    ?? maxT, minT), maxT);
+        updateSliderLabels();
+    }
 };
 
 const descriptionInput = document.getElementById('description-input');

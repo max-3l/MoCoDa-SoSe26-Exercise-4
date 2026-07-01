@@ -1,0 +1,3 @@
+[submodule "native/mvrtree/vendor/libspatialindex"]
+	path = native/mvrtree/vendor/libspatialindex
+	url = https://github.com/libspatialindex/libspatialindex.git

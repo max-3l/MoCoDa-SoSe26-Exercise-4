@@ -13,7 +13,7 @@ from werkzeug.local import LocalProxy
 from flask import request
 from backend.filter.spatial.filter import indexed_multiple_objects_intersection_filter, multiple_objects_intersection_filter
 
-from backend.data.models import Polygon, SpatialObject, MBR
+from backend.data.models import Polygon, SpatioTemporalObject, MBR
 from flask_cors import CORS
 from flask_compress import Compress
 import time
@@ -23,13 +23,14 @@ from shapely.geometry import mapping
 from shapely.geometry.base import BaseGeometry
 
 from backend.filter.spatial.join import indexed_spatial_join
+from backend.queries.spatiotemporal.queries import BIN_SECONDS, default_timestep
 
 
 class CustomJSONProvider(DefaultJSONProvider):
     def default(self, obj):
         if isinstance(obj, Apartment):
             return obj.to_json_dict()
-        if isinstance(obj, SpatialObject):
+        if isinstance(obj, SpatioTemporalObject):
             return obj.to_geojson_feature()
         if isinstance(obj, (BoundingBox, NDPoint)):
             return obj.to_json_dict()
@@ -71,6 +72,13 @@ def hello_world():
 
 @app.route("/status")
 def get_status():
+    has_flight_data = data.flight_data_min_time is not None and data.flight_data_max_time is not None
+    flight_default_timestep = (
+        default_timestep(data.flight_data_min_time, data.flight_data_max_time) if has_flight_data else None
+    )
+    flight_default_interval_start, flight_default_interval_end = (
+        (data.flight_data_min_time, data.flight_data_max_time) if has_flight_data else (None, None)
+    )
 
     return {
         "status": "running",
@@ -101,7 +109,16 @@ def get_status():
                 "LSH": data.indexed_embeddings.get("LSH") is not None,
                 "RTree PCA": data.indexed_embeddings.get("RTree PCA") is not None,
                 "RTree Full": data.indexed_embeddings.get("RTree Full") is not None,
-        }
+        },
+        "hr_tree_index_available": data.hr_tree_index is not None,
+        "mvrtree_index_available": data.mvrtree_index is not None,
+        "rtree3d_index_available": data.rtree3d_index is not None,
+        "flight_data_min_time": data.flight_data_min_time,
+        "flight_data_max_time": data.flight_data_max_time,
+        "flight_default_timestep": flight_default_timestep,
+        "flight_default_interval_start": flight_default_interval_start,
+        "flight_default_interval_end": flight_default_interval_end,
+        "flight_bin_seconds": BIN_SECONDS,
     }
 
 @app.route("/apartments")
@@ -304,6 +321,98 @@ def query_text():
             print(f"{index_name} is not available for querying.")
     return index_result
 
+# ---------------------------------------------------------------------------
+# Noise query helpers
+# ---------------------------------------------------------------------------
+
+def _run_index_queries(index, geometry, timestep, start_time, end_time):
+    from backend.queries.spatiotemporal.queries import (
+        noise_at_apartment_timestep,
+        noise_at_apartment_interval,
+        noise_city_interval,
+        noise_city_timestep,
+    )
+    t0 = time.time(); q1 = noise_at_apartment_timestep(index, geometry, timestep); t1 = time.time()
+    t2 = time.time(); q2 = noise_at_apartment_interval(index, geometry, start_time, end_time); t3 = time.time()
+    t4 = time.time(); q3 = noise_city_timestep(index, timestep); t5 = time.time()
+    t6 = time.time(); q4 = noise_city_interval(index, start_time, end_time); t7 = time.time()
+    return {
+        "q1_noise_db": q1, "q1_time_ms": (t1 - t0) * 1000,
+        "q2_noise_db": q2, "q2_time_ms": (t3 - t2) * 1000,
+        "q3_noise_db": q3, "q3_time_ms": (t5 - t4) * 1000,
+        "q4_noise_db": q4, "q4_time_ms": (t7 - t6) * 1000,
+    }
+
+def _run_naive_queries(all_points, geometry, timestep, start_time, end_time):
+    from backend.queries.spatiotemporal.queries import avg_noise
+
+    def alive_at(timestep, points):
+        return [p for p in points
+                if p.insertion_time <= timestep and (p.deletion_time is None or p.deletion_time > timestep)]
+
+    def alive_in(start, end, points):
+        return [p for p in points
+                if p.insertion_time <= end and (p.deletion_time is None or p.deletion_time > start)]
+
+    t0 = time.time(); q1 = avg_noise(alive_at(timestep, filter(geometry.intersects, all_points))); t1 = time.time()
+    t2 = time.time(); q2 = avg_noise(alive_in(start_time, end_time, filter(geometry.intersects, all_points))); t3 = time.time()
+    t4 = time.time(); q3 = avg_noise(alive_at(timestep, all_points)); t5 = time.time()
+    t6 = time.time(); q4 = avg_noise(alive_in(start_time, end_time, all_points)); t7 = time.time()
+    return {
+        "q1_noise_db": q1, "q1_time_ms": (t1 - t0) * 1000,
+        "q2_noise_db": q2, "q2_time_ms": (t3 - t2) * 1000,
+        "q3_noise_db": q3, "q3_time_ms": (t5 - t4) * 1000,
+        "q4_noise_db": q4, "q4_time_ms": (t7 - t6) * 1000,
+    }
+
+
+# Registry of noise index runners.
+# To add a new index implementation, add an entry here:
+#   "My Index Name": lambda: _run_index_queries(my_index, geometry, timestep, start_time, end_time)
+def _build_noise_runners(geometry, timestep, start_time, end_time):
+    runners = {}
+    if data.hr_tree_index is not None:
+        runners["HR-Tree"] = lambda: _run_index_queries(
+            data.hr_tree_index, geometry, timestep, start_time, end_time)
+    if data.mvrtree_index is not None:
+        runners["MVR-Tree (libspatialindex)"] = lambda: _run_index_queries(
+            data.mvrtree_index, geometry, timestep, start_time, end_time)
+    if data.rtree3d_index is not None:
+        runners["R-Tree (time as 3rd dim)"] = lambda: _run_index_queries(
+            data.rtree3d_index, geometry, timestep, start_time, end_time)
+    if data.flight_points is not None:
+        runners["Naive Brute Force"] = lambda: _run_naive_queries(
+            data.flight_points, geometry, timestep, start_time, end_time)
+    return runners
+
+
+@app.route("/apartments/<apartment_id>/noise-query")
+def get_apartment_noise_query(apartment_id):
+    apartment = next((a for a in data.apartments if a.id == apartment_id), None)
+    if apartment is None:
+        return {"error": f"Apartment '{apartment_id}' not found."}, 404
+    if apartment.geometry is None:
+        return {"error": f"Apartment '{apartment_id}' has no geometry."}, 404
+
+    if data.flight_data_min_time is None or data.flight_data_max_time is None:
+        return {"error": "No flight data is available."}, 503
+
+    default_week_start, default_week_end = (data.flight_data_min_time, data.flight_data_max_time)
+
+    try:
+        timestep   = int(request.args.get('timestep',   default_timestep(data.flight_data_min_time, data.flight_data_max_time)))
+        start_time = int(request.args.get('start_time', default_week_start))
+        end_time   = int(request.args.get('end_time',   default_week_end))
+    except (ValueError, TypeError) as exc:
+        return {"error": f"Invalid time parameters: {exc}"}, 400
+
+    runners = _build_noise_runners(apartment.geometry, timestep, start_time, end_time)
+    if not runners:
+        return {"error": "No noise index is available."}, 503
+
+    results = {name: runner() for name, runner in runners.items()}
+    return results
+
+
 if __name__ == '__main__':
     app.run(debug=True, port=5001)
-
